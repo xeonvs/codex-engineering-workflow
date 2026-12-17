@@ -10,6 +10,7 @@ from test_support import load_script_module
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = REPO_ROOT / "skill/engineering-workflow/assets/templates/PLANS.md.tmpl"
 lifecycle = load_script_module("plan_lifecycle")
+navigation = load_script_module("documentation_navigation")
 
 
 def ready_plan() -> str:
@@ -180,13 +181,92 @@ class PlanLifecycleTests(unittest.TestCase):
                 self.assertTrue(result["success"], result)
                 closed = (root / "PLANS.md").read_text(encoding="utf-8")
                 self.assertIn(previous, closed)
+                if disposition == "archive":
+                    archived = (root / result["archive_path"]).read_text()
+                    self.assertIn(previous.replace("docs/archive/plans/", ""), archived)
                 self.assertTrue(lifecycle.check_plan_lifecycle(root)["success"])
+
+    def test_archive_rebases_relative_destinations_without_changing_markup_or_root(self):
+        for directory in ("docs/archive/plans", "docs/engineering/execution_history/plans"):
+            with self.subTest(directory=directory), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                folder = root / directory
+                folder.mkdir(parents=True)
+                (root / "docs/gitlab.md").write_text("# One shot analysis\n")
+                if directory != lifecycle.DEFAULT_ARCHIVE_PATH:
+                    state = root / lifecycle.STATE_MANIFEST_PATH
+                    state.parent.mkdir(parents=True)
+                    state.write_text(explicit_state(directory, [f"{directory}/README.md"]))
+                    for parent in ("docs", "docs/codex", "docs/engineering"):
+                        (root / parent / "README.md").write_text(
+                            f"# Index\n\n{lifecycle.INDEX_START}\nNo indexed documents yet.\n{lifecycle.INDEX_END}\n"
+                        )
+                    for path, data in lifecycle.planned_index_writes(root).items():
+                        (root / path).write_bytes(data)
+                    for path, data in navigation.planned_documentation_index_writes(root).items():
+                        (root / path).write_bytes(data)
+                (folder / "previous.md").write_text("# Earlier\n")
+                (root / "docs/map (1).png").write_bytes(b"image")
+                (root / "README.md").write_text("# Overview\n")
+                prefix = "../" * (len(Path(directory).parts) - 1)
+                recent = f"- [x] Prior work\n  [previous]({directory}/previous.md#earlier)"
+                protected = (
+                    "[external](https://example.org/a) [mail](mailto:help) [cdn](//example.org/img)\n"
+                    "[absolute](/README.md) [local](#goal) [ref][guide]\n"
+                    "`[inline](docs/fake.md)` and \\[escaped](docs/fake.md)\n"
+                    "~~~markdown\n[fenced](docs/fake.md)\n[guide]: docs/fake.md\n~~~\n\n"
+                    "    [indented](docs/fake.md)\n"
+                )
+                links = (
+                    '[`GitLab`](./docs/gitlab.md#one-shot-analysis "Read me")\n'
+                    '![Map](<docs/map (1).png> "Legend") [home](README.md)\n'
+                    "[guide]: <docs/gitlab.md#one-shot-analysis> 'Guide'\n"
+                )
+                text = ready_plan().replace("Describe the verified end state.", links + protected)
+                text = text.replace("<URL or `none declared`>", "https://example.org/a")
+                text = text.replace("## Recently Completed\n", "## Recently Completed\n\n" + recent + "\n")
+                (root / "PLANS.md").write_text(text)
+                result = lifecycle.close_plan(root, "archive")
+                archived = (root / result["archive_path"]).read_text()
+                self.assertIn(recent, (root / "PLANS.md").read_text())
+                self.assertIn(recent.replace(directory + "/", ""), archived)
+                self.assertIn(protected, archived)
+                self.assertIn(
+                    links.replace("./docs/", prefix)
+                    .replace("docs/", prefix)
+                    .replace("(README.md)", f"({prefix}../README.md)"),
+                    archived,
+                )
+                check = navigation.check_documentation(root, changed_paths=[result["archive_path"], "PLANS.md"])
+                self.assertEqual(check["errors"], [])
+                self.assertEqual(check["warnings"], [])
+
+    def test_archive_preserves_literal_examples_and_rewrites_only_destination_spans(self):
+        examples = (
+            "<!-- [hidden](docs/file.md) -->\n"
+            "> ```md\n> [example](docs/file.md)\n> ```\n"
+            "[external]: https://example.org/a\n"
+            "[local](#details) [query](?view=full) [empty]()\n"
+        )
+        original = (
+            '[![alt](docs/icon.png)](docs/file.md "Read ) here")\n'
+            '[def]: docs/file.md "[label](docs/file.md)"\n'
+            "[file](docs/a%20b(1).md?raw=1#title)\n"
+            "[dir](docs/section/)\n"
+        )
+        expected = (
+            '[![alt](../../icon.png)](../../file.md "Read ) here")\n'
+            '[def]: ../../file.md "[label](docs/file.md)"\n'
+            "[file](../../a%20b(1).md?raw=1#title)\n"
+            "[dir](../../section/)\n"
+        )
+        self.assertEqual(lifecycle._archive_links(examples + original, "docs/archive/plans"), examples + expected)
 
     def test_atomic_failure_restores_original_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             plans = root / "PLANS.md"
-            original = ready_plan().encode("utf-8")
+            original = ready_plan().replace("Describe the verified end state.", "[doc](docs/info.md)").encode("utf-8")
             plans.write_bytes(original)
             real_replace = lifecycle._replace_file
             calls = {"count": 0}

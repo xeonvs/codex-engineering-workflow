@@ -351,6 +351,7 @@ class UpgradeTargetWorkflowTests(unittest.TestCase):
             plans = root / "PLANS.md"
             original = "# Plans\n\n## Active Plan: Product Release\n\nStatus: in_progress\n"
             plans.write_text(original, encoding="utf-8")
+            (root / "fixtures.md").write_text("person" + "@" + "example.test\n", encoding="utf-8")
 
             result = migrator.execute_prompt_upgrade(root, "0.5.1")
 
@@ -359,6 +360,8 @@ class UpgradeTargetWorkflowTests(unittest.TestCase):
             self.assertEqual(result["agent_action"], "ask_targeted_question")
             self.assertEqual(len(result["required_user_questions"]), 1)
             self.assertEqual(result["question_to_ask"], result["required_user_questions"][0])
+            self.assertEqual(result["privacy_review"]["status"], "deferred")
+            self.assertIsNone(result["privacy_review"]["review_token"])
             self.assertEqual(result["mutation_log"], [])
             self.assertEqual(plans.read_text(encoding="utf-8"), original)
 
@@ -435,6 +438,64 @@ class UpgradeTargetWorkflowTests(unittest.TestCase):
             self.assertEqual(result["privacy_findings"], [])
             self.assertEqual(fixture.read_bytes(), expected)
             self.assertFalse(any("privacy-review" in path.name.lower() for path in root.rglob("*")))
+
+    def test_current_workflow_reports_findings_without_requiring_review(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_target(root)
+            self.assertTrue(migrator.apply_migration(root, "0.8.2")["success"])
+            value = "person" + "@" + "example.test"
+            (root / "fixtures.md").write_text(value + "\n", encoding="utf-8")
+            before = snapshot(root)
+
+            for mode in (migrator.build_migration_report, migrator.execute_prompt_upgrade, migrator.apply_migration):
+                with self.subTest(mode=mode.__name__):
+                    result = mode(root, "0.8.2", approved_privacy_review="stale-token")
+
+                    self.assertTrue(result["success"], result)
+                    self.assertEqual(result["update_status"], "already_current")
+                    self.assertEqual(result["proposed_changes"], [])
+                    self.assertEqual(result["privacy_findings"], [])
+                    self.assertEqual(result["privacy_review"]["status"], "observed")
+                    self.assertIsNone(result["privacy_review"]["review_token"])
+                    self.assertEqual(result["privacy_review"]["approved_count"], 0)
+                    self.assertEqual(
+                        result["privacy_review"]["candidates"], [{"type": "email", "path": "fixtures.md", "line": 1}]
+                    )
+                    self.assertNotIn(value, json.dumps(result))
+                    if result["mode"] != "plan":
+                        self.assertEqual(result["mutation_log"], [])
+                        self.assertIsNone(result["validation_result"]["privacy"])
+                    self.assertEqual(snapshot(root), before)
+
+    def test_privacy_review_waits_for_model_verification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_target(root)
+            (root / "fixtures.md").write_text("person" + "@" + "example.test\n", encoding="utf-8")
+            before = snapshot(root)
+            for mode in (migrator.build_migration_report, migrator.execute_prompt_upgrade, migrator.apply_migration):
+                with self.subTest(mode=mode.__name__):
+                    result = mode(root, "0.8.2", include_agent_config=True)
+                    self.assertEqual(result["privacy_review"]["status"], "deferred")
+                    self.assertIsNone(result["privacy_review"]["review_token"])
+                    self.assertEqual(result["privacy_review"]["approved_count"], 0)
+                    self.assertEqual(len(result["privacy_review"]["candidates"]), 1)
+                    self.assertEqual(result["update_status"], "codex_model_availability_required")
+                    self.assertEqual(result["agent_action"], "verify_codex_models")
+                    if result["mode"] != "plan":
+                        self.assertEqual(result["mutation_log"], [])
+
+            report = migrator.build_migration_report(
+                root, "0.8.2", include_agent_config=True, available_codex_models=AVAILABLE_CODEX_MODELS
+            )
+            result = migrator.execute_prompt_upgrade(
+                root, "0.8.2", include_agent_config=True, available_codex_models=AVAILABLE_CODEX_MODELS
+            )
+            self.assertEqual(result["agent_action"], "request_privacy_review_approval")
+            self.assertRegex(result["privacy_review"]["review_token"], r"^privacy-review-v2:[0-9a-f]{64}$")
+            self.assertEqual(result["privacy_review"]["review_token"], report["privacy_review"]["review_token"])
+            self.assertEqual(snapshot(root), before)
 
     def test_new_changed_and_moved_findings_invalidate_review_token_without_writes(self):
         mutations = {
@@ -625,11 +686,41 @@ class UpgradeTargetWorkflowTests(unittest.TestCase):
 
             self.assertFalse(result["success"])
             self.assertEqual(result["update_status"], "privacy_review_required")
-            self.assertEqual(result["privacy_review"]["status"], "approval_required")
+            self.assertEqual(result["privacy_review"]["status"], "token_mismatch")
+            self.assertNotEqual(result["privacy_review"]["review_token"], review_value)
             self.assertTrue((root / "PLANS.md").is_file())
             self.assertFalse((root / "AGENTS.md").exists())
             self.assertFalse((root / "docs/codex/ENGINEERING_WORKFLOW_STATE.yaml").exists())
             self.assertTrue((root / "late-note.md").is_file())
+
+    def test_prompt_reports_rollback_without_requesting_unchanged_approval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_target(root)
+            fixture = root / "fixtures.md"
+            fixture.write_text("person" + "@" + "example.test\n", encoding="utf-8")
+            review_value = migrator.build_migration_report(root, "0.8.2")["privacy_review"]["review_token"]
+            original_final_scan = migrator._new_privacy_findings
+
+            def introduce_generated_finding(scan_root, approved):
+                with (root / "AGENTS.md").open("a", encoding="utf-8") as agents:
+                    agents.write("\n" + "person" + "@" + "example.test\n")
+                return original_final_scan(scan_root, approved)
+
+            with mock.patch.object(migrator, "_new_privacy_findings", side_effect=introduce_generated_finding):
+                result = migrator.execute_prompt_upgrade(root, "0.8.2", approved_privacy_review=review_value)
+
+            self.assertFalse(result["success"])
+            self.assertEqual(result["update_status"], "rolled_back")
+            self.assertEqual(result["agent_action"], "report_failure_and_recovery")
+            self.assertEqual(result["privacy_review"]["status"], "approved")
+            self.assertIsNone(result["privacy_review"]["review_token"])
+            self.assertFalse(result["validation_result"]["privacy"])
+            self.assertFalse((root / "AGENTS.md").exists())
+            self.assertTrue((root / "PLANS.md").is_file())
+            self.assertEqual({finding["path"] for finding in result["privacy_findings"]}, {"AGENTS.md"})
+            retried = migrator.execute_prompt_upgrade(root, "0.8.2", approved_privacy_review=review_value)
+            self.assertTrue(retried["success"], retried)
 
     def test_direct_apply_stops_without_writes_on_privacy_findings(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -671,6 +762,32 @@ class UpgradeTargetWorkflowTests(unittest.TestCase):
             self.assertFalse(result["success"])
             self.assertEqual(result["update_status"], "privacy_review_required")
             self.assertEqual(result["agent_action"], "request_privacy_review_approval")
+            self.assertEqual(result["mutation_log"], [])
+            self.assertFalse((root / "PLANS.md").exists())
+
+    def test_apply_refuses_approval_if_workflow_version_changes_during_preflight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_target(root)
+            (root / "fixtures.md").write_text("person" + "@" + "example.test\n", encoding="utf-8")
+            report = migrator.build_migration_report(root, "0.8.2")
+            original_review = migrator._evaluate_privacy_review
+            manifest = root / "docs" / "codex" / "ENGINEERING_WORKFLOW_STATE.yaml"
+
+            def change_version_after_review(*args, **kwargs):
+                result = original_review(*args, **kwargs)
+                if result[0]["status"] == "approved":
+                    manifest.write_text('schema_version: 2\nskill_version: "0.8.0"\n', encoding="utf-8")
+                return result
+
+            with mock.patch.object(migrator, "_evaluate_privacy_review", side_effect=change_version_after_review):
+                result = migrator.apply_migration(
+                    root, "0.8.2", approved_privacy_review=report["privacy_review"]["review_token"]
+                )
+
+            self.assertEqual(result["update_status"], "target_state_changed")
+            self.assertEqual(result["privacy_review"]["status"], "deferred")
+            self.assertIsNone(result["privacy_review"]["review_token"])
             self.assertEqual(result["mutation_log"], [])
             self.assertFalse((root / "PLANS.md").exists())
 
@@ -743,6 +860,7 @@ class UpgradeTargetWorkflowTests(unittest.TestCase):
             make_target(root)
             agents = root / "AGENTS.md"
             agents.write_text("# Existing owner\n", encoding="utf-8")
+            (root / "fixtures.md").write_text("person" + "@" + "example.test\n", encoding="utf-8")
             protected_paths = (
                 root / "docs" / "architecture" / "system.md",
                 root / "docs" / "codex" / "team-notes.md",
@@ -750,10 +868,19 @@ class UpgradeTargetWorkflowTests(unittest.TestCase):
                 agents,
             )
             before = {path: path.read_bytes() for path in protected_paths}
+            for mode in (migrator.build_migration_report, migrator.apply_migration):
+                with self.subTest(mode=mode.__name__):
+                    blocked = mode(root, "0.8.0")
+                    self.assertEqual(blocked["agent_action"], "review_instruction_migration")
+                    self.assertEqual(blocked["privacy_review"]["status"], "deferred")
+                    self.assertIsNone(blocked["privacy_review"]["review_token"])
             result = migrator.execute_prompt_upgrade(root, "0.8.0")
             self.assertFalse(result["success"], result)
             self.assertEqual(result["update_status"], "instruction_migration_required")
             self.assertEqual(result["agent_action"], "review_instruction_migration")
+            self.assertEqual(result["privacy_review"]["status"], "deferred")
+            self.assertIsNone(result["privacy_review"]["review_token"])
+            self.assertEqual(len(result["privacy_review"]["candidates"]), 1)
             self.assertEqual(result["required_user_questions"], [])
             self.assertEqual(result["instruction_contract"]["required_contract_version"], 3)
             self.assertEqual(result["mutation_log"], [])
