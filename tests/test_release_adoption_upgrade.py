@@ -131,9 +131,10 @@ class ReleaseAdoptionUpgradeTests(unittest.TestCase):
             report = migrator.build_migration_report(root, "0.10.0")
             original = migrator.planned_index_writes
 
-            def drift_after_report(target):
-                agents.write_text(agents.read_text() + "\nUnreviewed concurrent rule.\n")
-                return original(target)
+            def drift_after_report(target, **kwargs):
+                if "## Active Plan:" in (target / "PLANS.md").read_text():
+                    agents.write_text(agents.read_text() + "\nUnreviewed concurrent rule.\n")
+                return original(target, **kwargs)
 
             with mock.patch.object(migrator, "planned_index_writes", side_effect=drift_after_report):
                 result = migrator.apply_migration(

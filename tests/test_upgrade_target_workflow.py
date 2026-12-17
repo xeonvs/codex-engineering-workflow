@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import tempfile
 import tomllib
 import unittest
@@ -19,6 +20,12 @@ lifecycle = load_script_module("plan_lifecycle")
 LEGACY_INSTRUCTIONS = Path(__file__).resolve().parent / "fixtures/legacy_instructions"
 AVAILABLE_CODEX_MODELS = ("gpt-6-luna", "gpt-6.2-sol")
 PRIOR_CODEX_INSTRUCTIONS = {
+    "explorer": (
+        "Use only the bounded self-contained packet and accessible path scope supplied by the root. "
+        "Return compact status, distilled findings, file references, checks, blockers, and accessible artifact paths. "
+        "Do not paste unbounded raw output, reconstruct missing context, write shared state, or spawn child agents; "
+        "report an inaccessible required input."
+    ),
     "utility": (
         "Use only the bounded self-contained packet and accessible inputs supplied by the root. "
         "Do not expand scope, write shared state, spawn child agents, or retry more than once. "
@@ -43,7 +50,7 @@ def released_codex_agent(role: str) -> str:
             else line
             for line in text.split("\n")
         )
-    return text.replace('model = "gpt-6.2-sol"', 'model = "gpt-6-sol"')
+    return text.replace('model = "gpt-6.2-sol"', 'model = "gpt-6-sol"') + 'sandbox_mode = "read-only"\n'
 
 
 def make_target(root: Path) -> None:
@@ -142,6 +149,70 @@ def synthetic_full_review_lines() -> list[str]:
 
 
 class UpgradeTargetWorkflowTests(unittest.TestCase):
+    def test_empty_bootstrap_matches_migration_and_repeat_is_read_only(self):
+        bootstrap = load_script_module("plan_bootstrap")
+        contract = load_script_module("instruction_contract")
+        version = migrator.load_descriptor()["skill_version"]
+        for scenario in ("empty", "git", "project"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                if scenario == "git":
+                    subprocess.run(["git", "init", "-q", str(root)], check=True)
+                if scenario == "project":
+                    (root / "README.md").write_text("# Existing\n")
+                    (root / "src").mkdir()
+                    (root / "tests").mkdir()
+                before = snapshot(root)
+                actions = bootstrap.build_plan(root)["artifact_actions"]
+                proposal = migrator.build_migration_report(root, version)["proposed_changes"]
+                self.assertEqual(snapshot(root), before)
+                result = migrator.execute_prompt_upgrade(root, version)
+                self.assertTrue(result["success"], result.get("errors"))
+                for entries in (actions, proposal):
+                    self.assertEqual(entries[0]["path"], "PLANS.md")
+                    self.assertCountEqual([entry["path"] for entry in entries], result["created_files"])
+                self.assertEqual(len(result["created_files"]), 9)
+                self.assertTrue(contract.check_instruction_contract(root, require_standard_routes=True)["success"])
+                router = (root / "AGENTS.md").read_text()
+                self.assertNotIn("{{", router)
+                self.assertNotIn("- `.`", router)
+                for entry in ("README.md", "src/", "tests/"):
+                    self.assertEqual(f"- `{entry}`" in router, scenario == "project")
+                self.assertFalse((root / "docs/archive").exists())
+                current = snapshot(root)
+                for operation in (
+                    migrator.build_migration_report,
+                    migrator.execute_prompt_upgrade,
+                    migrator.apply_migration,
+                ):
+                    repeated = operation(root, version)
+                    self.assertEqual(repeated["update_status"], "already_current")
+                    self.assertEqual(repeated["proposed_changes"], [])
+                    self.assertEqual(snapshot(root), current)
+
+    def test_opted_in_custom_presets_are_reported_without_spurious_updates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            version = migrator.load_descriptor()["skill_version"]
+            first = migrator.execute_prompt_upgrade(
+                root,
+                version,
+                include_agent_config=True,
+                include_claude_agent_config=True,
+                available_codex_models=AVAILABLE_CODEX_MODELS,
+            )
+            self.assertTrue(first["success"], first.get("errors"))
+            paths = [".codex/agents/utility.toml", f".claude/agents/{migrator.CLAUDE_AGENT_NAMES[0]}.md"]
+            for path in paths:
+                with (root / path).open("a") as handle:
+                    handle.write("\n# Local choice\n")
+            before = snapshot(root)
+            report = migrator.execute_prompt_upgrade(root, version)
+            self.assertCountEqual(report["preserved_agent_configs"], paths)
+            self.assertEqual(report["proposed_changes"], [])
+            self.assertEqual(report["mutation_log"], [])
+            self.assertEqual(snapshot(root), before)
+
     def test_review_token_supports_surrogate_decoded_paths(self):
         fingerprints = Counter({("file_url", "fixtures/odd-\udcff.txt", 1, "a" * 64): 1})
         review = migrator._privacy_review_token(fingerprints, "0.9.8", "0.9.9")
@@ -749,7 +820,7 @@ class UpgradeTargetWorkflowTests(unittest.TestCase):
             make_target(root)
             agents = (migrator.TEMPLATE_ROOT / "AGENTS.md.tmpl").read_text(encoding="utf-8")
             agents = agents.replace("instruction_contract_version: 3", "instruction_contract_version: 2")
-            agents = agents.replace("{{ entrypoint_hint }}", "custom-entry.md").replace("{{ subsystem_hint }}", "app/")
+            agents = agents.replace("{{ repo_map }}", "- custom-entry.md\n- app/")
             agents += "\nRepository-specific review route note.\n"
             (root / "AGENTS.md").write_text(agents, encoding="utf-8")
             principles_v3 = (migrator.TEMPLATE_ROOT / "project_principles.md.tmpl").read_text(encoding="utf-8")
@@ -1248,7 +1319,7 @@ Status: active
                     "entrypoint_hint": "README.md" if readme else ".",
                     "subsystem_hint": "src/" if source else ".",
                 }
-                expected_agents = migrator._template("AGENTS.md.tmpl", replacements)
+                expected_agents = migrator._workflow_templates(lambda path: (root / path).exists())["AGENTS.md"]
                 prior_agents = prior_router(replacements)
                 start = prior_agents.index('<!-- ew:route id="execution-context"')
                 end = prior_agents.index('<!-- ew:route id="planning"')

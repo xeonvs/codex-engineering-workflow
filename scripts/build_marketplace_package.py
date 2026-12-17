@@ -77,6 +77,7 @@ def _claude_manifest(version: str) -> dict[str, Any]:
     return {
         "name": PLUGIN_NAME,
         "version": version,
+        "icon": "./skills/engineering-workflow/assets/brand/logo.png",
         "description": "Audit, plan, migrate, validate, and maintain repository engineering workflows.",
         "author": {
             "name": "xeonvs",

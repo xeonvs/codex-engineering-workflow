@@ -59,7 +59,7 @@ class DevCheckTests(unittest.TestCase):
 
     def test_ruff_version_gate_requires_an_exact_version(self):
         check = dev_check._quality_checks()[0]
-        self.assertEqual(check.expected_text, "ruff 0.16.4")
+        self.assertEqual(check.expected_text, "ruff 0.17.7")
         self.assertEqual(check.command[-1], "--version")
         with tempfile.TemporaryDirectory() as temporary:
             log_dir = Path(temporary)

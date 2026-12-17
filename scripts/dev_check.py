@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-RUFF_VERSION = "0.16.4"
+RUFF_VERSION = "0.17.7"
 PYTHON_TARGETS = ("scripts", "skill/engineering-workflow/scripts", "tests")
 PROFILE_NAMES = (
     "focused",
