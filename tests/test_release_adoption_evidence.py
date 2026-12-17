@@ -13,6 +13,24 @@ RUNTIME_ID = "stable-skill-update-runtime-v1"
 
 
 class ReleaseAdoptionEvidenceTests(unittest.TestCase):
+    def test_target_routing_evidence_tracks_only_relevant_local_owners(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._target(root)
+            (root / "AGENTS.md").write_text(
+                '<!-- ew:route id="local-models" triggers="model choice" owners="docs/models.md" guards="lint:profiles" -->\n'
+            )
+            owner = root / "docs/models.md"
+            owner.write_text("# Local model rules\n")
+            ids = ["target-routing-v1", SEMANTIC_ID]
+            initial = adoption.adoption_evidence(root, change_ids=ids)
+            owner.write_text("# Changed pin\n")
+            updated = adoption.adoption_evidence(root, change_ids=ids)
+            self.assertNotEqual(initial[ids[0]], updated[ids[0]])
+            self.assertEqual(initial[SEMANTIC_ID], updated[SEMANTIC_ID])
+            (root / "docs/document_writing.md").write_text("# Writing\n")
+            self.assertEqual(adoption.adoption_evidence(root, change_ids=ids)[ids[0]], updated[ids[0]])
+
     def _target(self, root: Path) -> None:
         (root / "docs/engineering").mkdir(parents=True)
         (root / "docs/codex").mkdir()

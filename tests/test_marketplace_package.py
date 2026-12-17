@@ -30,7 +30,7 @@ class MarketplacePackageTests(unittest.TestCase):
         result = json.loads(completed.stdout)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertTrue(result["success"], result)
-        self.assertEqual(result["version"], "0.11.1")
+        self.assertEqual(result["version"], "0.12.0")
         self.assertEqual(result["drift"], [])
 
     def test_check_detects_packaged_skill_byte_drift(self):
@@ -111,7 +111,7 @@ class MarketplacePackageTests(unittest.TestCase):
             (REPO_ROOT / "plugins/engineering-workflow/.claude-plugin/plugin.json").read_text(encoding="utf-8")
         )
         for manifest in (codex, claude):
-            self.assertEqual(manifest["version"], "0.11.1")
+            self.assertEqual(manifest["version"], "0.12.0")
             self.assertEqual(manifest["repository"], builder.REPOSITORY_URL)
             self.assertNotIn("mcpServers", manifest)
             self.assertNotIn("apps", manifest)
@@ -124,6 +124,7 @@ class MarketplacePackageTests(unittest.TestCase):
             self.assertTrue((REPO_ROOT / "plugins/engineering-workflow" / relative).is_file())
             self.assertNotIn(field, claude)
         self.assertNotIn("category", claude)
+        self.assertEqual(claude["icon"], codex["interface"]["logo"])
 
     def test_brand_assets_are_opaque_and_have_expected_dimensions(self):
         source = REPO_ROOT / "skill/engineering-workflow/assets/brand"

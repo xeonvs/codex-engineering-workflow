@@ -8,6 +8,7 @@ from pathlib import Path
 from test_support import load_script_module
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "mature_repo"
+TEMPLATE = Path(__file__).resolve().parents[1] / "skill/engineering-workflow/assets/templates/AGENTS.md.tmpl"
 contract = load_script_module("instruction_contract")
 
 
@@ -26,12 +27,128 @@ class InstructionContractTests(unittest.TestCase):
         self.assertEqual(len(result["incidents"]), 4)
 
     def test_planning_template_routes_custom_archive_closure_by_semantic_trigger(self):
-        template = (
-            Path(__file__).resolve().parents[1] / "skill/engineering-workflow/assets/templates/AGENTS.md.tmpl"
-        ).read_text(encoding="utf-8")
+        template = TEMPLATE.read_text(encoding="utf-8")
         self.assertIn("workflow-state plan archive", template)
         self.assertIn("plan closure", template)
         self.assertIn("skill://engineering-workflow/references/planning_and_backlog.md", template)
+
+    def test_strict_check_requires_standard_routes_for_generated_targets(self):
+        result = contract.check_instruction_contract(FIXTURE, require_standard_routes=True)
+
+        self.assertFalse(result["success"])
+        self.assertEqual(
+            result["missing_required_routes"],
+            [
+                "documentation",
+                "execution-context",
+                "long-running-execution",
+                "model-selection",
+                "planning",
+                "publication",
+                "scope-decision",
+                "task-handoff",
+                "validation",
+                "workflow-instructions",
+                "workflow-updates",
+            ],
+        )
+
+    def test_standard_router_loads_all_required_owners(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._copy_fixture(root)
+            agents = root / "AGENTS.md"
+            template = TEMPLATE.read_text(encoding="utf-8")
+            incident_routes = "\n".join(
+                line
+                for line in agents.read_text(encoding="utf-8").splitlines()
+                if line.startswith("<!-- ew:route ") and "docs/engineering/project_principles.md" not in line
+            )
+            target = template + "\n" + incident_routes + "\n"
+            agents.write_text(target, encoding="utf-8")
+
+            result = contract.check_instruction_contract(root, require_standard_routes=True)
+            self.assertTrue(result["success"], result["errors"])
+
+            orchestration = "skill://engineering-workflow/references/agent_orchestration.md"
+            for route_id in ("model-selection", "publication"):
+                with self.subTest(route_id=route_id):
+                    route_marker = next(
+                        line for line in target.splitlines() if line.startswith(f'<!-- ew:route id="{route_id}" ')
+                    )
+                    replacement = ""
+                    if route_id == "model-selection":
+                        replacement = route_marker.replace(f"|{orchestration}", "").replace(f"{orchestration}|", "")
+                    agents.write_text(target.replace(route_marker, replacement), encoding="utf-8")
+
+                    self.assertTrue(contract.check_instruction_contract(root)["success"])
+                    result = contract.check_instruction_contract(root, require_standard_routes=True)
+                    self.assertEqual(result["missing_required_routes"], [route_id])
+
+    def test_route_fields_must_have_nonempty_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._copy_fixture(root)
+            agents = root / "AGENTS.md"
+            base = agents.read_text(encoding="utf-8")
+            route = (
+                '<!-- ew:route id="custom" triggers="src/**" owners="docs/providers.md" '
+                'guards="manual_review:read the owner" -->'
+            )
+            mutations = [
+                ('id="custom"', 'id=""', "id"),
+                ('triggers="src/**"', 'triggers="  "', "triggers"),
+                ('owners="docs/providers.md"', 'owners=" | "', "owners"),
+                ('guards="manual_review:read the owner"', 'guards="manual_review:read the owner|"', "guards"),
+            ]
+            for old, new, field in mutations:
+                with self.subTest(field=field):
+                    agents.write_text(base + "\n" + route.replace(old, new) + "\n", encoding="utf-8")
+
+                    result = contract.check_instruction_contract(root)
+                    self.assertIn(
+                        {"code": "route_fields_missing", "path": "AGENTS.md", "detail": field},
+                        result["errors"],
+                    )
+
+    def test_route_owners_resolve_only_within_their_approved_roots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            root = parent / "target"
+            self._copy_fixture(root)
+            outside = parent / "outside.md"
+            outside.touch()
+            (root / "outside-dir").symlink_to(parent, target_is_directory=True)
+            (root / "outside-link.md").symlink_to(outside)
+            shadow = root / "references/missing-route-owner.md"
+            shadow.parent.mkdir()
+            shadow.touch()
+            agents = root / "AGENTS.md"
+            base = agents.read_text(encoding="utf-8")
+            cases = [
+                (str(outside), "route_owner_unsafe"),
+                ("../outside.md", "route_owner_unsafe"),
+                ("outside-dir/outside.md", "route_owner_unsafe"),
+                ("outside-link.md", "route_owner_unsafe"),
+                ("C:/outside.md", "route_owner_unsafe"),
+                ("skill://engineering-workflow/../outside.md", "route_owner_unsafe"),
+                ("skill://engineering-workflow/references/missing-route-owner.md", "route_owner_missing"),
+                ("skill://engineering-workflow/references/validation_safety.md#guard", None),
+                ("skill://other-plugin/references/unknown.md", None),
+                ("docs/providers.md#readback", None),
+            ]
+            for owner, issue in cases:
+                with self.subTest(owner=owner):
+                    agents.write_text(
+                        base + "\n"
+                        f'<!-- ew:route id="custom" triggers="src/**" owners="{owner}" '
+                        'guards="manual_review:read the owner" -->\n',
+                        encoding="utf-8",
+                    )
+                    result = contract.check_instruction_contract(root)
+                    self.assertEqual(result["success"], issue is None, result["errors"])
+                    if issue:
+                        self.assertEqual([item["code"] for item in result["errors"]], [issue])
 
     def test_customized_v1_reports_structured_migration_gaps(self):
         with tempfile.TemporaryDirectory() as tmp:

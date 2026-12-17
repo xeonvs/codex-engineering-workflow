@@ -115,15 +115,15 @@ class AgentOrchestrationTests(unittest.TestCase):
         reviewer = tomllib.loads((AGENTS / "reviewer.toml.tmpl").read_text(encoding="utf-8"))
         self.assertEqual(utility["model"], "gpt-" + "6-luna")
         self.assertEqual(utility["model_reasoning_effort"], "low")
-        self.assertEqual(utility["sandbox_mode"], "read-only")
-        self.assertEqual(explorer["sandbox_mode"], "read-only")
         self.assertEqual(explorer["model"], "gpt-" + "6.2-sol")
         self.assertEqual(explorer["model_reasoning_effort"], "medium")
         self.assertEqual(reviewer["model"], "gpt-" + "6.2-sol")
         self.assertEqual(reviewer["model_reasoning_effort"], "medium")
-        self.assertEqual(reviewer["sandbox_mode"], "read-only")
         for profile in (utility, explorer, reviewer):
             instructions = profile["developer_instructions"]
+            self.assertNotIn("sandbox_mode", profile)
+            self.assertNotIn("approval_policy", profile)
+            self.assertIn("read-only", instructions)
             self.assertIn("self-contained", instructions)
             self.assertIn("blocker", instructions)
 

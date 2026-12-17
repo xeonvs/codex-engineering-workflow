@@ -14,7 +14,7 @@ This file is local guidance for agents developing this repository. It is not par
 - `PLANS.md` — durable execution state for work on this repository.
 - `docs/archive/` — future-useful closed plans and their navigation indexes.
 
-At a new session or material context recovery, obtain one compact documentation map through `skill/engineering-workflow/scripts/documentation_navigation.py map --repo-root . --root docs --root skill/engineering-workflow/references`. Reuse a current equivalent map; expand only relevant branches. Installation update policy and target recommendations follow `references/skill_update.md`.
+At a new session or material context recovery, obtain one compact documentation map through `python3 -B skill/engineering-workflow/scripts/documentation_navigation.py map --repo-root . --root docs --root skill/engineering-workflow/references`. Reuse a current equivalent map and expand only relevant branches. Installation update policy and target recommendations follow `references/skill_update.md`.
 
 ## Task Routing
 
@@ -33,7 +33,7 @@ Reference paths beginning with `references/` below resolve under `skill/engineer
 | Target workflow upgrade | `references/target_workflow_upgrade.md`, audit/common/upgrader code and tests | Report/apply/prompt migration matrix |
 | Validation policy or command-classifier changes | `references/validation_safety.md`, related scripts and tests | Affected safety matrix |
 | Public-content sanitization or push | `references/privacy_and_sanitization.md`, related scanner | Required public-tree and pre-push scans |
-| Agent orchestration or model mapping | `references/agent_orchestration.md`, `references/model_profiles.md`, agent templates and tests | Ownership/model-profile validation |
+| Agent orchestration or model mapping | `references/agent_orchestration.md`, `references/platform_compatibility.md`, the applicable host profiles, agent templates and tests | Ownership/model-profile validation |
 | Long-running execution or execution-efficiency rules | `references/agent_orchestration.md`, then `references/validation_safety.md` | Completion/result-integrity and affected behavioral tests |
 | Version or release contract | `SKILL.md`, root `README.md`, upgrader defaults, state template, CI and version tests | Full gate and active-version search |
 
