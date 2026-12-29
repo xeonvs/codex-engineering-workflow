@@ -26,7 +26,7 @@ Reference paths beginning with `references/` below resolve under `skill/engineer
 | Material clarification or additional authorization | `references/question_matrix.md` | Check existing authorization and available evidence before asking |
 | Delegation, context recovery, execution handoff, or large transient evidence | Relevant shared sections of `references/agent_orchestration.md`, plus `references/planning_and_backlog.md` for durable state | Self-contained scope, accessible evidence, durable knowledge, ownership, and root acceptance |
 | Runtime routing or public skill behavior | `skill/engineering-workflow/SKILL.md` and the directly linked canonical reference | Structural validator and affected behavioral tests |
-| Plan, backlog, closure, archive, or index behavior | `references/planning_and_backlog.md`, plan/index templates, lifecycle scripts and tests | Plan lifecycle tests plus target validation |
+| Changes to plan, backlog, closure, archive, or index behavior | `references/planning_and_backlog.md`, plan/index templates, lifecycle scripts and tests | Plan lifecycle tests plus target validation |
 | AGENTS, principles, pitfalls, provider/UI/operations ownership | `references/instruction_lifecycle.md`, related templates, instruction validator and tests | Instruction graph check plus migration tests |
 | Documentation discovery, writing, content/path changes, or restructuring | `references/documentation_navigation.md` and any existing local writing owner | Affected content/links/owners, managed indexes, and approved snapshot for restructuring |
 | Installed-skill refresh or update | `references/skill_update.md`, updater and updater tests | Candidate-tree and rollback matrix |
@@ -41,12 +41,12 @@ Reference paths beginning with `references/` below resolve under `skill/engineer
 
 - Apply every matching route, while reusing a current owner already loaded for the same scope and avoiding a duplicate guard over unchanged state at the same boundary. Resolve platform behavior and any question or continuation decision through the canonical owners above; root maintainer guidance does not redefine those policies or change native model/effort settings.
 - Audit before editing. Preserve user-owned files and unrelated working-tree changes.
-- For repository-changing work, materialize a full active `PLANS.md` before implementation. During continuous work, update affected plan state as facts change without activity-only rewrites. After material context loss, uncertain interruption, a new session, or root handoff, recover from the full plan and sufficient fresh observations before continuing; an ordinary milestone or same-root subagent return needs only affected-state reconciliation.
+- Follow the Planning Boundary in `references/planning_and_backlog.md`. Track bounded changes concisely in `PLANS.md`. Preserve exact changed requirements and pending obligations before dependent work. On the full route, materialize the complete active plan first, run `python3 -B skill/engineering-workflow/scripts/plan_lifecycle.py check --require-active --repo-root .` and confirm task coverage before implementation. During continuous work, update affected plan state as facts change without activity-only rewrites. After material context loss, uncertain interruption, a new session, or root handoff, recover from the current entry or full plan and sufficient fresh observations before continuing; an ordinary milestone or same-root subagent return needs only affected-state reconciliation.
 - Keep each detailed invariant under one canonical owner. Routers and incident catalogs link to it instead of restating it.
 - Prefer behavioral checks over phrase-presence tests. Exact markers may identify structure, but duplicated normative prose is not an API.
 - Keep safety rules capability-specific: allow bounded diagnostic reads while blocking unsafe mutation, execution, network, or sensitive-output modes.
 - Update every active version owner together. Historical version evidence remains historical.
-- Close or archive plans only through the canonical lifecycle after current validation and reconciliation; never make `Status: done` the only closure action.
+- Reconcile concise entries in place. Close or archive formal plans only through the canonical lifecycle after current validation and reconciliation; never make `Status: done` the only closure action.
 
 ## Local Validation
 

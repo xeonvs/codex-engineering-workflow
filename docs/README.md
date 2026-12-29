@@ -8,4 +8,5 @@ The active contracts live in the self-contained [skill router](../skill/engineer
 
 <!-- engineering-workflow:index:start -->
 - [archive/README.md](archive/README.md)
+- [workflow-planning-experiment.md](workflow-planning-experiment.md)
 <!-- engineering-workflow:index:end -->

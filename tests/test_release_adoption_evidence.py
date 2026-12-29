@@ -13,6 +13,38 @@ RUNTIME_ID = "stable-skill-update-runtime-v1"
 
 
 class ReleaseAdoptionEvidenceTests(unittest.TestCase):
+    def test_selective_planning_tracks_guidance_and_linked_owners_but_not_plan_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._target(root)
+            (root / "AGENTS.md").write_text(
+                '<!-- ew:route id="local-planning" triggers="task scope change" '
+                'owners="docs/planning.md" guards="manual_review:local planning" -->\n',
+                encoding="utf-8",
+            )
+            owner = root / "docs/planning.md"
+            owner.write_text("# Local planning rules\n", encoding="utf-8")
+            plans = root / "PLANS.md"
+            guidance = "# Execution Plans\n\nplan_schema_version: 2\n\nFollow project rules.\n\n"
+            history = "## Recently Completed\n\n- [x] A prior task.\n"
+            plans.write_text(guidance + history, encoding="utf-8")
+            identifier = adoption.SELECTIVE_PLANNING_ID
+            before = adoption.assess_target_adoption(root, "0.13.0")
+            self.assertIn("docs/planning.md", before["owner_snapshot"][identifier])
+            self.assertIn("PLANS.md", before["owner_snapshot"][identifier])
+            self._record(root, ids=[identifier], evidence=before["owner_evidence"])
+            plans.write_text(
+                guidance + "## Active Plan: In progress\n\nChanged task facts.\n\n" + history,
+                encoding="utf-8",
+            )
+            unchanged = adoption.assess_target_adoption(root, "0.13.0")
+            self.assertIn(identifier, unchanged["resolved_change_ids"])
+            plans.write_text(guidance.replace("Follow project rules.", "Apply stricter local rules.") + history)
+            self.assertIn(identifier, adoption.assess_target_adoption(root, "0.13.0")["pending_change_ids"])
+            plans.write_text(guidance + history)
+            owner.write_text("# Changed local guidance\n", encoding="utf-8")
+            self.assertIn(identifier, adoption.assess_target_adoption(root, "0.13.0")["pending_change_ids"])
+
     def test_target_routing_evidence_tracks_only_relevant_local_owners(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

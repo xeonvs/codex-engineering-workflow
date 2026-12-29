@@ -72,7 +72,8 @@ class PlanningContractTests(unittest.TestCase):
         for marker in (
             "plan_mode_exit_materialization: required",
             "direct_execution_materialization: required",
-            "repo_change_plan: full_required",
+            "planning_contract_version: 3",
+            "repo_change_plan: proportional",
         ):
             self.assertIn(marker, reference)
             self.assertIn(marker, skill)
