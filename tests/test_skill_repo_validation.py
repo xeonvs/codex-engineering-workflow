@@ -13,7 +13,7 @@ from test_support import load_script_module
 
 validate_skill_repo = load_script_module("validate_skill_repo")
 REPO_ROOT = Path(__file__).resolve().parents[1]
-CURRENT_VERSION = "0.12.1"
+CURRENT_VERSION = "0.13.0"
 
 
 class SkillRepoValidationTests(unittest.TestCase):
@@ -58,7 +58,7 @@ class SkillRepoValidationTests(unittest.TestCase):
             self._copy_repo_subset(root)
             path = root / "skill/engineering-workflow/assets/release_adoption.json"
             descriptor = json.loads(path.read_text())
-            descriptor["skill_version"] = "0.13.0"
+            descriptor["skill_version"] = "99.0.0"
             path.write_text(json.dumps(descriptor))
             result = validate_skill_repo.validate_skill_repo(root)
             self.assertFalse(result["success"])

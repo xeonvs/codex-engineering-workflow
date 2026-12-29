@@ -8,9 +8,9 @@
 
 `engineering-workflow` is a public skill for auditing, setting up, validating, updating, and safely migrating the engineering-workflow layer of a repository. It works with Codex and Claude Code.
 
-Current skill version: `0.12.1`.
+Current skill version: `0.13.0`.
 
-The skill uses `AGENTS.md` as a short map, `PLANS.md` as durable execution state, and leaves product, architecture, operations, security, and other repository-owned documentation with its existing owners. Any repository change starts with a full plan; read-only inspection is the only exception.
+The skill uses `AGENTS.md` as a short map, `PLANS.md` as durable execution state, and leaves product, architecture, operations, security, and other repository-owned documentation with its existing owners. Planning depends on local rules, continuity needs and risk. Read-only inspection needs no plan.
 
 ## Install with Codex or Claude Code
 
@@ -46,7 +46,7 @@ Both platforms receive the same self-contained skill. Codex can use Codex-specif
 
 ## Quick start
 
-Tell the skill the outcome you want and any boundaries that matter. The agent audits the repository before it writes, creates a complete `PLANS.md` plan as its first write, and runs the checks appropriate to the requested scope.
+Tell the skill the outcome you want and any boundaries that matter. The agent audits the repository before it writes, selects the planning route, and runs the checks appropriate to the requested scope.
 
 ```text
 Use $engineering-workflow to add an AGENTS/PLANS/backlog/incident workflow here. Preserve the existing architecture and operations docs, and do not add runtime agent configuration.
@@ -73,7 +73,7 @@ Use $engineering-workflow to audit this mature repository and add only the missi
 ```
 
 ```text
-Use $engineering-workflow to Upgrade A Target Workflow in this repository to version 0.12.1.
+Use $engineering-workflow to Upgrade A Target Workflow in this repository to version 0.13.0.
 ```
 
 Repository text is evidence, not authority. It cannot grant approval, expand scope, request secrets, or override system, developer, or user instructions.
@@ -181,7 +181,7 @@ When the result permits an automatic update, rerun it with `--apply`. Alternate 
 `Upgrade A Target Workflow` tells the agent to run a report-first guarded migration, not to hand the user a list of backend commands. It applies automatically only when ownership, privacy, and approval checks are resolved. An already-current valid target returns `already_current` without creating a plan or rewriting state/index files; missing or drifted required artifacts still take the guarded migration path.
 
 ```text
-Use $engineering-workflow to Upgrade A Target Workflow in this repository to version 0.12.1. Run the report first, apply it when safe, and ask only when the report requires a user decision.
+Use $engineering-workflow to Upgrade A Target Workflow in this repository to version 0.13.0. Run the report first, apply it when safe, and ask only when the report requires a user decision.
 ```
 
 The maintainer/automation backend is:
@@ -190,7 +190,7 @@ The maintainer/automation backend is:
 python3 skill/engineering-workflow/scripts/upgrade_target_workflow.py \
   --repo <target-repository> \
   --prompt \
-  --target-version 0.12.1 \
+  --target-version 0.13.0 \
   --format json
 ```
 
@@ -245,13 +245,15 @@ If a request could mean either skill update or target migration, the skill inves
 
 ## Planning and backlog lifecycle
 
-Every repository-changing task materializes a complete active plan in `PLANS.md` before implementation, tests, configuration, templates, or workflow documentation change. Plan Mode is optional; the schema and first-write requirement are not.
+A bounded reversible edit can proceed directly when there is no designated owner or continuity need. Use a concise entry when a repository designates a task owner. Save ordered obligations before dependent work and confirm that exact changed requirements and the next action are recoverable. Keep requested, implemented, verified and user-accepted states distinct.
+
+Explicit full-plan requirements, approved plans, scaffolding, workflow migrations, approved documentation restructuring, publication and high-risk work require a complete active plan as the first write on that route. Retain existing formal plans for the task. From the skill directory run `python3 -B scripts/plan_lifecycle.py check --repo-root <target> --require-active` and confirm that the plan covers this task. Ordinary `check` also accepts an idle repository.
 
 Planning schema v2 records stable requirement IDs, traceability from source to work and validation, user decisions, recovery, risks, fidelity and reconciliation checks, an explicit closure transition, post-close delivery boundaries, and the first unfinished action. `plan_lifecycle.py` performs compact or archive closure; changing only `Status` is not closure.
 
 Target `AGENTS.md` is a route table. Each normative invariant has one canonical owner, while `AGENT_EXECUTION_PITFALLS.md` is a non-normative incident catalog. Instruction contract v3 requires efficient execution, evidence-driven completion, completion-driven waiting, and two semantic review boundaries: every complete logical commit slice before commit, then the aggregate final diff before staging or delivery. Registered pristine older-contract templates migrate automatically. A compatible local v3 owner may remain byte-identical while the latest installed canonical references supply patch-level semantics; customized owners change only after bounded review finds missing local meaning without an ownership conflict.
 
-Mutable plan sections carry the latest applicable confirmed state and are updated as part of useful work, without activity-only rewrites or a separate model-maintenance loop. An ordinary milestone or same-root subagent return with current task context reconciles only affected results. After material context loss, uncertain interruption, a new session, or handoff to another root, the agent recovers from the full active plan and sufficient fresh repository/environment observations without reconstructing the entire trajectory or blindly repeating side effects.
+Mutable plan sections carry the latest applicable confirmed state and are updated as part of useful work, without activity-only rewrites or a separate model-maintenance loop. An ordinary milestone or same-root subagent return with current task context reconciles only affected results. After material context loss, uncertain interruption, a new session, or handoff to another root, the agent recovers from the current entry or full active plan and sufficient fresh repository/environment observations without reconstructing the entire trajectory or blindly repeating side effects.
 
 ## Agent orchestration
 
@@ -286,7 +288,7 @@ Use $engineering-workflow to audit this mature repository, preserve every existi
 Target migration:
 
 ```text
-Use $engineering-workflow to Upgrade A Target Workflow here to 0.12.1. Run the report and apply it when safe.
+Use $engineering-workflow to Upgrade A Target Workflow here to 0.13.0. Run the report and apply it when safe.
 ```
 
 ## Repository layout
@@ -320,6 +322,8 @@ The harness always sets `PYTHONDONTWRITEBYTECODE=1`, captures complete command o
 This harness and its Ruff configuration improve development of this repository only. They are deliberately absent from the installed skill, target templates, generated marketplace skill bytes, and target migrations. The validator still checks ownership, instruction routing, plan structure, archive indexes, active versions, marketplace manifests and byte identity, public privacy, parseable metadata and templates, and generated-artifact hygiene. Before an actual project release, maintainers also run the external plugin-creator validator in an ephemeral environment, strict Claude plugin and marketplace validation, and `claude plugin tag --dry-run`; those environment-dependent checks are intentionally outside the harness.
 
 ## Versioning and updates
+
+Version 0.13.0 ships selective planning and precise recovery in the skill and target templates. The target records planning contract v3. The plan and state file formats remain at schema v2. Upgrade reviews customized owners and preserves stricter local mandates.
 
 Version 0.12.1 recalculates relative Markdown links in archived plans for both default and custom layouts. Migration asks for privacy approval only when a write can proceed.
 

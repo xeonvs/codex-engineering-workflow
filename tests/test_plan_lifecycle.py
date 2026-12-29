@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -65,6 +67,111 @@ def explicit_state(
 
 
 class PlanLifecycleTests(unittest.TestCase):
+    def test_require_active_cli_is_opt_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = ["plan_lifecycle.py", "check", "--repo-root", tmp, "--format", "json"]
+            for options, expected_exit in (([], 0), (["--require-active"], 1)):
+                with (
+                    self.subTest(options=options),
+                    mock.patch("sys.argv", argv + options),
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as stdout,
+                ):
+                    self.assertEqual(lifecycle.main(), expected_exit)
+                    result = json.loads(stdout.getvalue())
+                    self.assertEqual(result["success"], expected_exit == 0)
+                    if options:
+                        self.assertEqual(result["errors"][0]["code"], "active_plan_required")
+
+    def test_require_active_accepts_a_full_plan_with_sibling_history_and_examples(self):
+        active = ready_plan().replace("Status: ready_for_closure", "Status: active")
+        active = active.replace("### Goal", "~~~markdown\n## Active Plan: Demo\nStatus: done\n~~~\n\n### Goal")
+        active = active.replace("External source: <URL or `none declared`>", "External source:\n  https://example.com/")
+        active += "\n### Historical example\n\nStatus: done\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "PLANS.md").write_text(active, encoding="utf-8")
+            result = lifecycle.check_plan_lifecycle(root, require_active=True)
+            self.assertTrue(result["success"], result)
+
+    def test_require_active_rejects_fake_or_ambiguous_plan_headings(self):
+        active = ready_plan().replace("Status: ready_for_closure", "Status: active")
+        heading = "## Active Plan: Lifecycle Demo"
+        examples = {
+            "inline": active.replace(heading, f"Here is an example of `{heading}`."),
+            "nested": active.replace(heading, f"#{heading}"),
+            "untitled": active.replace(heading, "## Active Plan:   "),
+            "fenced": f"````markdown\n{active}\n````\n",
+            "indented": "\n".join(f"    {line}" for line in active.splitlines()),
+            "hidden": f"<!--\n{active}\n-->\n",
+            "duplicate": f"{active}\n## Active Plan: Another task\n\nStatus: active\n",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for case, plan in examples.items():
+                with self.subTest(case=case):
+                    (root / "PLANS.md").write_text(plan, encoding="utf-8")
+                    result = lifecycle.check_plan_lifecycle(root, require_active=True)
+                    self.assertFalse(result["success"], result)
+                    self.assertIn("active_plan_required", {error["code"] for error in result["errors"]})
+
+    def test_require_active_reads_only_one_status_in_the_active_plan_header(self):
+        ready = ready_plan()
+        variants = {
+            "ready for closure": "Status: ready_for_closure",
+            "blocked": "Status: blocked",
+            "done": "Status: done",
+            "missing": "",
+            "malformed": "Status:\nactive",
+            "missing separator": "Status:active",
+            "duplicate": "Status: active\nStatus: blocked",
+            "code": "```\nStatus: active\n```",
+            "comment": "<!--\nStatus: active\n-->",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for case, status in variants.items():
+                with self.subTest(case=case):
+                    plan = ready.replace("Status: ready_for_closure", status)
+                    plan = plan.replace("### Goal\n\n", "### Goal\n\nStatus: active\n\n")
+                    plan += "\nStatus: active\n"
+                    (root / "PLANS.md").write_text(plan, encoding="utf-8")
+                    result = lifecycle.check_plan_lifecycle(root, require_active=True)
+                    self.assertFalse(result["success"], result)
+                    self.assertIn("active_plan_required", {error["code"] for error in result["errors"]})
+
+    def test_require_active_retains_schema_state_and_archive_validation(self):
+        active = ready_plan().replace("Status: ready_for_closure", "Status: active")
+        active = active.replace("Implement and validate REQ-001", "Implement and validate REQ-002")
+        active = active.replace("`done`", "`almost_done`", 1)
+        active = active.replace("[x] Every agreed outcome", "[ ] Every agreed outcome")
+        active = active.replace(
+            "### Goal",
+            "### Invalid Goal\n\n```markdown\n### Goal\n```",
+        )
+        active += "\n### Goal\n\nA historical goal must not substitute for the missing active-plan section.\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "PLANS.md").write_text(active, encoding="utf-8")
+            archive = root / "docs/archive/plans"
+            archive.mkdir(parents=True)
+            (archive / "earlier.md").write_text("# Completed\n", encoding="utf-8")
+            state = root / lifecycle.STATE_MANIFEST_PATH
+            state.parent.mkdir(parents=True)
+            state.write_text(
+                explicit_state("docs/archive/plans", ["docs/archive/plans/README.md"], active_plan="null"),
+                encoding="utf-8",
+            )
+            result = lifecycle.check_plan_lifecycle(root, require_active=True)
+            self.assertFalse(result["success"], result)
+            details = {error["detail"] for error in result["errors"] if error["code"] == "plan_schema"}
+            self.assertIn("missing plan section: Goal", details)
+            self.assertIn("work queue does not cover REQ-001", details)
+            self.assertIn("Plan Fidelity Check has unchecked conditions", details)
+            codes = {error["code"] for error in result["errors"]}
+            self.assertIn("plan_state", codes)
+            self.assertIn("active_plan_state_mismatch", codes)
+            self.assertFalse(result["archive_indexes"]["success"])
+
     def test_pending_requirement_blocks_closure(self):
         issues = lifecycle.closure_issues(ready_plan().replace("| done |", "| pending |", 1), require_ready=True)
         self.assertTrue(any("non-terminal" in item for item in issues))

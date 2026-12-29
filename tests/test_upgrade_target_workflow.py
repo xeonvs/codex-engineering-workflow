@@ -78,6 +78,22 @@ def prior_router(replacements: dict[str, str]) -> str:
     return text
 
 
+def generated_0121_templates(root: Path) -> dict[str, str]:
+    previous_templates = migrator._workflow_templates(lambda path: (root / path).exists())
+    entries = [f"- `{path}`" for path in ("README.md", "src/", "tests/") if (root / path).exists()] or [
+        "Add the first project entry points here when they exist."
+    ]
+    previous_templates["AGENTS.md"] = (
+        (LEGACY_INSTRUCTIONS / "AGENTS_0_12_1.md.tmpl")
+        .read_text(encoding="utf-8")
+        .replace("{{ repo_map }}", "\n".join(entries))
+    )
+    previous_templates[common.CANONICAL_FILES["principles"]] = (
+        LEGACY_INSTRUCTIONS / "project_principles_0_12_1.md.tmpl"
+    ).read_text(encoding="utf-8")
+    return previous_templates
+
+
 def make_custom_archive_target(root: Path, *, unmanaged_leaf: bool = False) -> None:
     make_target(root)
     archive = root / "docs/product/plans/archive"
@@ -149,6 +165,138 @@ def synthetic_full_review_lines() -> list[str]:
 
 
 class UpgradeTargetWorkflowTests(unittest.TestCase):
+    def test_selective_planning_upgrades_every_pristine_0121_repo_map(self):
+        planning_id = migrator.SELECTIVE_PLANNING_ID
+        for readme in (False, True):
+            for source in (False, True):
+                for tests in (False, True):
+                    with (
+                        self.subTest(readme=readme, source=source, tests=tests),
+                        tempfile.TemporaryDirectory() as tmp,
+                    ):
+                        root = Path(tmp)
+                        if readme:
+                            (root / "README.md").write_text("# Target\n", encoding="utf-8")
+                        if source:
+                            (root / "src").mkdir()
+                        if tests:
+                            (root / "tests").mkdir()
+                        old_templates = generated_0121_templates(root)
+                        with (
+                            mock.patch.object(migrator, "_workflow_templates", return_value=old_templates),
+                            mock.patch.object(migrator, "PLANNING_CONTRACT_VERSION", 2),
+                        ):
+                            initial = migrator.execute_prompt_upgrade(root, "0.12.1")
+                        self.assertTrue(initial["success"], initial)
+                        plans = root / "PLANS.md"
+                        former = (
+                            "Use a full active plan for every repository-changing task. Read-only work is exempt. "
+                            "Keep mutable sections current as part of useful work; do not add activity-only rewrites "
+                            "or a second trajectory. The canonical lifecycle contract is the installed "
+                            "`engineering-workflow` reference `references/planning_and_backlog.md`."
+                        )
+                        prior_entry = "Completed prior workflow work with validation."
+                        old_text = plans.read_text(encoding="utf-8")
+                        if readme:
+                            old_text = old_text.replace("## Recently Completed", f"{former}\n\n## Recently Completed")
+                        plans.write_text(old_text + f"- [x] 2026-01-01: {prior_entry}\n", encoding="utf-8")
+                        result = migrator.execute_prompt_upgrade(root, "0.13.0")
+                        self.assertTrue(result["success"], result)
+                        self.assertIn(planning_id, result["release_adoption"]["template_change_ids"])
+                        self.assertEqual(result["mutation_log"][0], "PLANS.md")
+                        templates = migrator._workflow_templates(lambda path: (root / path).exists())
+                        for path in ("AGENTS.md", common.CANONICAL_FILES["principles"]):
+                            self.assertEqual((root / path).read_text(encoding="utf-8"), templates[path])
+                        text = plans.read_text(encoding="utf-8")
+                        self.assertNotIn(former, text)
+                        current_guidance = migrator.plan_guidance(migrator._template("PLANS.md.tmpl"))
+                        self.assertIn(f"plan_schema_version: 2\n\n{current_guidance}", text)
+                        self.assertIn(prior_entry, text)
+                        self.assertNotIn("## Active Plan:", text)
+                        self.assertIn("plan_schema_version: 2", text)
+                        self.assertIn(
+                            "planning_contract_version: 3",
+                            (root / common.STATE_MANIFEST_PATH).read_text(encoding="utf-8"),
+                        )
+                        current = snapshot(root)
+                        repeated = migrator.execute_prompt_upgrade(root, "0.13.0")
+                        self.assertEqual(repeated["update_status"], "already_current", repeated)
+                        self.assertEqual(snapshot(root), current)
+
+    def test_selective_planning_adoption_preserves_explicit_project_mandates(self):
+        for customized in ("PLANS.md", "AGENTS.md", common.CANONICAL_FILES["principles"]):
+            with self.subTest(customized=customized), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                make_target(root)
+                old_templates = generated_0121_templates(root)
+                with mock.patch.object(migrator, "_workflow_templates", return_value=old_templates):
+                    initial = migrator.execute_prompt_upgrade(root, "0.12.1")
+                self.assertTrue(initial["success"], initial)
+                mandate = "The project requires a full active plan for every edit to shared source."
+                owner = root / customized
+                old_text = owner.read_text(encoding="utf-8")
+                if customized == "PLANS.md":
+                    text = old_text.replace("## Recently Completed", f"{mandate}\n\n## Recently Completed", 1)
+                else:
+                    text = old_text + "\n" + mandate + "\n"
+                owner.write_text(text, encoding="utf-8")
+                before = snapshot(root)
+                result = migrator.execute_prompt_upgrade(root, "0.13.0")
+                self.assertEqual(result["agent_action"], "review_release_adoption", result)
+                pending = result["release_adoption"]["pending_change_ids"]
+                self.assertIn(migrator.SELECTIVE_PLANNING_ID, pending)
+                self.assertEqual(snapshot(root), before)
+                reviewed = migrator.execute_prompt_upgrade(root, "0.13.0", reviewed_change_ids=pending)
+                self.assertTrue(reviewed["success"], reviewed)
+                current = owner.read_text(encoding="utf-8")
+                if customized == "PLANS.md":
+                    self.assertIn(mandate, current)
+                else:
+                    self.assertEqual(current, text)
+
+    def test_incomplete_migration_plan_fails_before_first_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_target(root)
+            before = snapshot(root)
+            original = migrator._migration_plan
+
+            def unchecked_plan(*args, **kwargs):
+                return original(*args, **kwargs).replace("- [x] Outcomes", "- [ ] Outcomes", 1)
+
+            with mock.patch.object(migrator, "_migration_plan", side_effect=unchecked_plan):
+                result = migrator.execute_prompt_upgrade(root, "0.13.0")
+            self.assertEqual(result["update_status"], "invalid_generated_plan", result)
+            self.assertIn("unchecked", result["errors"][0]["message"])
+            self.assertEqual(result["mutation_log"], [])
+            self.assertEqual(snapshot(root), before)
+
+    def test_selective_planning_rolls_back_generated_guidance_when_apply_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_target(root)
+            old_templates = generated_0121_templates(root)
+            with mock.patch.object(migrator, "_workflow_templates", return_value=old_templates):
+                initial = migrator.execute_prompt_upgrade(root, "0.12.1")
+            self.assertTrue(initial["success"], initial)
+            plans = root / "PLANS.md"
+            previous = plans.read_text(encoding="utf-8").replace(
+                "## Recently Completed", migrator.PRIOR_PLAN_GUIDANCE + "\n\n## Recently Completed", 1
+            )
+            plans.write_text(previous, encoding="utf-8")
+            before = snapshot(root)
+
+            with mock.patch.object(migrator, "_manifest_text", side_effect=RuntimeError("synthetic failure")):
+                result = migrator.apply_migration(root, "0.13.0")
+            self.assertEqual(result["update_status"], "rolled_back", result)
+            self.assertEqual(migrator.plan_guidance(plans.read_text(encoding="utf-8")), migrator.PRIOR_PLAN_GUIDANCE)
+            self.assertIn("Apply failed", plans.read_text(encoding="utf-8"))
+            after = snapshot(root)
+            self.assertEqual(
+                {path: data for path, data in after.items() if path != "PLANS.md"},
+                {path: data for path, data in before.items() if path != "PLANS.md"},
+            )
+
     def test_empty_bootstrap_matches_migration_and_repeat_is_read_only(self):
         bootstrap = load_script_module("plan_bootstrap")
         contract = load_script_module("instruction_contract")
@@ -173,6 +321,10 @@ class UpgradeTargetWorkflowTests(unittest.TestCase):
                     self.assertCountEqual([entry["path"] for entry in entries], result["created_files"])
                 self.assertEqual(len(result["created_files"]), 9)
                 self.assertTrue(contract.check_instruction_contract(root, require_standard_routes=True)["success"])
+                self.assertEqual(
+                    migrator.plan_guidance((root / "PLANS.md").read_text(encoding="utf-8")),
+                    migrator.plan_guidance(migrator._template("PLANS.md.tmpl")),
+                )
                 router = (root / "AGENTS.md").read_text()
                 self.assertNotIn("{{", router)
                 self.assertNotIn("- `.`", router)
@@ -260,7 +412,7 @@ class UpgradeTargetWorkflowTests(unittest.TestCase):
                 (root / "docs/codex/ENGINEERING_WORKFLOW_STATE.yaml").read_text(encoding="utf-8"),
             )
             self.assertIn(
-                "planning_contract_version: 2",
+                "planning_contract_version: 3",
                 (root / "docs/codex/ENGINEERING_WORKFLOW_STATE.yaml").read_text(encoding="utf-8"),
             )
             state_text = (root / "docs/codex/ENGINEERING_WORKFLOW_STATE.yaml").read_text(encoding="utf-8")
@@ -1452,7 +1604,9 @@ Status: active
                 end = prior_agents.index('<!-- ew:route id="planning"')
                 agents = prior_agents[:start] + old_route + prior_agents[end:]
                 current_principles = migrator._template("project_principles.md.tmpl", {})
-                expected_principles = current_principles
+                expected_principles = (LEGACY_INSTRUCTIONS / "project_principles_0_12_1.md.tmpl").read_text(
+                    encoding="utf-8"
+                )
                 context_start = expected_principles.index(
                     "Preserve correctness, safety, explicit requirements, and required evidence"
                 )
@@ -1559,9 +1713,10 @@ Status: active
                         "subsystem_hint": "src/" if source else ".",
                     }
                 ).replace(new_route, old_route)
-                principles = migrator._template("project_principles.md.tmpl", {}).replace(
-                    new_principles,
-                    old_principles,
+                principles = (
+                    (LEGACY_INSTRUCTIONS / "project_principles_0_12_1.md.tmpl")
+                    .read_text(encoding="utf-8")
+                    .replace(new_principles, old_principles)
                 )
                 self.assertTrue(migrator._is_pristine_legacy("AGENTS.md", agents))
                 self.assertTrue(migrator._is_pristine_legacy(common.CANONICAL_FILES["principles"], principles))
